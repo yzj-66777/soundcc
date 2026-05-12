@@ -6,6 +6,7 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+from soundcc.msc_tts import MSC_VOICES, msc_is_available, msc_voice_label_to_id, speak_with_msc
 from soundcc.spreadsheet import read_records
 from soundcc.tts import VoiceInfo, list_voices, speak_to_wav
 from soundcc.validation import make_unique_filename
@@ -93,13 +94,19 @@ class SoundCCApp(tk.Tk):
             self.voices = list_voices()
         except Exception as exc:
             self._append_log(f"无法读取系统语音：{exc}")
-            self.voice_combo["values"] = []
-            return
+            self.voices = []
+
+        msc_labels = []
+        if msc_is_available():
+            msc_labels = [voice.label for voice in MSC_VOICES]
+        else:
+            self._append_log("未检测到小妍/小宇所需组件：F:\\Apps\\Python313-32 或 G:\\语音软件\\msc.dll。")
 
         labels = [voice.label for voice in self.voices]
-        self.voice_combo["values"] = labels
-        if labels:
-            self.voice_label.set(labels[0])
+        all_labels = msc_labels + labels
+        self.voice_combo["values"] = all_labels
+        if all_labels:
+            self.voice_label.set(all_labels[0])
         else:
             self._append_log("没有找到可用的 Windows SAPI 语音。")
 
@@ -115,8 +122,8 @@ class SoundCCApp(tk.Tk):
         if not output_dir.exists():
             messagebox.showerror("缺少输出文件夹", "请选择存在的输出文件夹。")
             return
-        if not self.voices:
-            messagebox.showerror("没有可用语音", "没有找到 Windows SAPI 语音，请先安装中文语音包。")
+        if not self.voice_label.get():
+            messagebox.showerror("没有可用语音", "没有找到可用语音，请检查 Windows SAPI 或 G盘语音软件组件。")
             return
 
         self.start_button.configure(state="disabled")
@@ -124,22 +131,34 @@ class SoundCCApp(tk.Tk):
         self.status.set("正在生成")
         self._append_log("开始读取表格...")
 
-        selected_voice = self._selected_voice()
+        engine, selected_voice = self._selected_voice_choice()
         self.worker = threading.Thread(
             target=self._generate_worker,
-            args=(spreadsheet, output_dir, selected_voice.index, int(self.rate.get()), int(self.volume.get())),
+            args=(spreadsheet, output_dir, engine, selected_voice, int(self.rate.get()), int(self.volume.get())),
             daemon=True,
         )
         self.worker.start()
 
-    def _selected_voice(self) -> VoiceInfo:
+    def _selected_voice_choice(self) -> tuple[str, str | int]:
         label = self.voice_label.get()
+        msc_voice_id = msc_voice_label_to_id(label)
+        if msc_voice_id:
+            return "msc", msc_voice_id
+
         for voice in self.voices:
             if voice.label == label:
-                return voice
-        return self.voices[0]
+                return "sapi", voice.index
+        return "sapi", self.voices[0].index
 
-    def _generate_worker(self, spreadsheet: Path, output_dir: Path, voice_index: int, rate: int, volume: int) -> None:
+    def _generate_worker(
+        self,
+        spreadsheet: Path,
+        output_dir: Path,
+        engine: str,
+        selected_voice: str | int,
+        rate: int,
+        volume: int,
+    ) -> None:
         try:
             records = read_records(spreadsheet)
             self.queue.put(("maximum", max(len(records.valid), 1)))
@@ -152,7 +171,16 @@ class SoundCCApp(tk.Tk):
             for record in records.valid:
                 filename = make_unique_filename(record.filename, used_names)
                 output_path = output_dir / filename
-                speak_to_wav(record.text, output_path, voice_index=voice_index, rate=rate, volume=volume)
+                if engine == "msc":
+                    speak_with_msc(
+                        record.text,
+                        output_path,
+                        voice_id=str(selected_voice),
+                        speed=_sapi_rate_to_msc_speed(rate),
+                        volume=volume,
+                    )
+                else:
+                    speak_to_wav(record.text, output_path, voice_index=int(selected_voice), rate=rate, volume=volume)
                 generated += 1
                 self.queue.put(("progress", generated))
                 self.queue.put(("log", f"已生成：{output_path.name}"))
@@ -197,3 +225,6 @@ def main() -> None:
     app = SoundCCApp()
     app.mainloop()
 
+
+def _sapi_rate_to_msc_speed(rate: int) -> int:
+    return max(0, min(100, 50 + int(rate) * 5))

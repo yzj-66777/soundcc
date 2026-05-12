@@ -21,6 +21,13 @@ You can also double-click `run_soundcc.bat` after setup.
 
 The app uses the Windows offline SAPI voices installed on the computer. For Chinese output, install a Chinese Windows voice pack if the voice dropdown does not show a Chinese voice.
 
+The voice dropdown also supports the two voices from `G:\语音软件`:
+
+- 小妍（女声，G盘语音软件）
+- 小宇（男声，G盘语音软件）
+
+These two voices use the 32-bit `msc.dll` from `G:\语音软件`, so the app launches `F:\Apps\Python313-32\python.exe` as a helper process when either one is selected.
+
 ## Spreadsheet Format
 
 Use `.xlsx` or `.csv` with these columns:
