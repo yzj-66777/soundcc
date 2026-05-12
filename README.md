@@ -17,6 +17,8 @@ python -m venv .venv
 .\.venv\Scripts\python.exe app.py
 ```
 
+You can also double-click `run_soundcc.bat` after setup.
+
 The app uses the Windows offline SAPI voices installed on the computer. For Chinese output, install a Chinese Windows voice pack if the voice dropdown does not show a Chinese voice.
 
 ## Spreadsheet Format
