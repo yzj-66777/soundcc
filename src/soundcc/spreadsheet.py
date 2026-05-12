@@ -43,10 +43,17 @@ def read_records(path: str | Path) -> ReadResult:
 
 
 def _read_csv_rows(path: Path) -> list[dict[str, object]]:
-    with path.open("r", encoding="utf-8-sig", newline="") as handle:
-        reader = csv.DictReader(handle)
-        _ensure_required_columns(reader.fieldnames or [])
-        return [dict(row, __row_number__=index) for index, row in enumerate(reader, start=2)]
+    last_error: UnicodeDecodeError | None = None
+    for encoding in ("utf-8-sig", "utf-8", "gbk", "gb18030"):
+        try:
+            with path.open("r", encoding=encoding, newline="") as handle:
+                reader = csv.DictReader(handle)
+                _ensure_required_columns(reader.fieldnames or [])
+                return [dict(row, __row_number__=index) for index, row in enumerate(reader, start=2)]
+        except UnicodeDecodeError as exc:
+            last_error = exc
+
+    raise ValueError("无法读取 CSV 编码，请另存为 UTF-8、GBK 或 Excel .xlsx 文件。") from last_error
 
 
 def _read_xlsx_rows(path: Path) -> list[dict[str, object]]:
@@ -90,4 +97,3 @@ def _rows_to_result(rows: Iterable[dict[str, object]]) -> ReadResult:
             invalid.append(validation)
 
     return ReadResult(valid=valid, invalid=invalid)
-

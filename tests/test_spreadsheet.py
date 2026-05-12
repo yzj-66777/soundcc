@@ -19,6 +19,17 @@ def test_read_csv_records(tmp_path):
     assert records.valid[0].text == "欢迎使用本系统"
 
 
+def test_read_gbk_csv_records(tmp_path):
+    path = tmp_path / "input-gbk.csv"
+    path.write_text("文件名,文本内容\n欢迎语,欢迎使用本系统\n", encoding="gbk")
+
+    records = read_records(path)
+
+    assert len(records.valid) == 1
+    assert records.valid[0].filename == "欢迎语"
+    assert records.valid[0].text == "欢迎使用本系统"
+
+
 def test_read_xlsx_records(tmp_path):
     path = tmp_path / "input.xlsx"
     workbook = Workbook()
@@ -56,4 +67,3 @@ def test_invalid_rows_are_reported_not_returned_as_valid(tmp_path):
     assert len(records.invalid) == 2
     assert records.invalid[0].message == "文件名为空"
     assert records.invalid[1].message == "文本内容为空"
-
