@@ -53,6 +53,15 @@ def speak_to_wav(
     volume: int = 100,
 ) -> None:
     win32com = _require_win32com()
+    pythoncom = _require_pythoncom()
+    pythoncom.CoInitialize()
+    try:
+        _speak_to_wav_initialized(win32com, text, output_path, voice_index, rate, volume)
+    finally:
+        pythoncom.CoUninitialize()
+
+
+def _speak_to_wav_initialized(win32com, text: str, output_path: str | Path, voice_index: int | None, rate: int, volume: int) -> None:
     destination = Path(output_path)
     destination.parent.mkdir(parents=True, exist_ok=True)
 
@@ -90,6 +99,14 @@ def _require_win32com():
     return win32com.client
 
 
+def _require_pythoncom():
+    try:
+        import pythoncom
+    except ImportError as exc:
+        raise RuntimeError("缺少 pywin32，无法初始化 Windows COM。请安装 requirements.txt。") from exc
+    return pythoncom
+
+
 def _get_voice_attribute(voice, name: str) -> str:
     try:
         return str(voice.GetAttribute(name))
@@ -104,4 +121,3 @@ def _is_chinese_voice(voice: VoiceInfo) -> bool:
 
     searchable = f"{voice.name} {voice.description}".lower()
     return "chinese" in searchable or "huihui" in searchable or "yaoyao" in searchable or "hanhan" in searchable
-

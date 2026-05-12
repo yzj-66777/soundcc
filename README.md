@@ -17,6 +17,8 @@ python -m venv .venv
 .\.venv\Scripts\python.exe app.py
 ```
 
+The app uses the Windows offline SAPI voices installed on the computer. For Chinese output, install a Chinese Windows voice pack if the voice dropdown does not show a Chinese voice.
+
 ## Spreadsheet Format
 
 Use `.xlsx` or `.csv` with these columns:
@@ -29,3 +31,10 @@ Use `.xlsx` or `.csv` with these columns:
 
 Each valid row generates one `.wav` file in the selected output folder.
 
+Rows with an empty `文件名` or `文本内容` are skipped and shown in the log. Windows-invalid filename characters are replaced with `_`, and duplicate names receive suffixes such as `_2`.
+
+## Notes
+
+- Keep the virtual environment in `.venv` so Python packages stay inside this project folder.
+- Choose an output folder on a non-system drive if you want generated WAV files away from C drive.
+- Some restricted sandboxes block Windows SAPI speech calls. Running the app normally on Windows allows SAPI to write WAV files.

@@ -1,0 +1,199 @@
+from __future__ import annotations
+
+from pathlib import Path
+from queue import Empty, Queue
+import threading
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+from soundcc.spreadsheet import read_records
+from soundcc.tts import VoiceInfo, list_voices, speak_to_wav
+from soundcc.validation import make_unique_filename
+
+
+class SoundCCApp(tk.Tk):
+    def __init__(self) -> None:
+        super().__init__()
+        self.title("SoundCC 中文 WAV 批量生成")
+        self.geometry("820x560")
+        self.minsize(720, 500)
+
+        self.spreadsheet_path = tk.StringVar()
+        self.output_dir = tk.StringVar()
+        self.voice_label = tk.StringVar()
+        self.rate = tk.IntVar(value=0)
+        self.volume = tk.IntVar(value=100)
+        self.status = tk.StringVar(value="准备就绪")
+        self.voices: list[VoiceInfo] = []
+        self.worker: threading.Thread | None = None
+        self.queue: Queue[tuple[str, object]] = Queue()
+
+        self._build_ui()
+        self._load_voices()
+        self.after(100, self._drain_queue)
+
+    def _build_ui(self) -> None:
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(0, weight=1)
+
+        main = ttk.Frame(self, padding=16)
+        main.grid(row=0, column=0, sticky="nsew")
+        main.columnconfigure(1, weight=1)
+        main.rowconfigure(7, weight=1)
+
+        ttk.Label(main, text="表格文件").grid(row=0, column=0, sticky="w", pady=6)
+        ttk.Entry(main, textvariable=self.spreadsheet_path).grid(row=0, column=1, sticky="ew", padx=8)
+        ttk.Button(main, text="选择", command=self._choose_spreadsheet).grid(row=0, column=2, sticky="ew")
+
+        ttk.Label(main, text="输出文件夹").grid(row=1, column=0, sticky="w", pady=6)
+        ttk.Entry(main, textvariable=self.output_dir).grid(row=1, column=1, sticky="ew", padx=8)
+        ttk.Button(main, text="选择", command=self._choose_output_dir).grid(row=1, column=2, sticky="ew")
+
+        ttk.Label(main, text="语音").grid(row=2, column=0, sticky="w", pady=6)
+        self.voice_combo = ttk.Combobox(main, textvariable=self.voice_label, state="readonly")
+        self.voice_combo.grid(row=2, column=1, columnspan=2, sticky="ew", padx=8)
+
+        ttk.Label(main, text="语速").grid(row=3, column=0, sticky="w", pady=6)
+        ttk.Scale(main, from_=-10, to=10, variable=self.rate, orient="horizontal").grid(row=3, column=1, sticky="ew", padx=8)
+        ttk.Label(main, textvariable=self.rate, width=4).grid(row=3, column=2, sticky="e")
+
+        ttk.Label(main, text="音量").grid(row=4, column=0, sticky="w", pady=6)
+        ttk.Scale(main, from_=0, to=100, variable=self.volume, orient="horizontal").grid(row=4, column=1, sticky="ew", padx=8)
+        ttk.Label(main, textvariable=self.volume, width=4).grid(row=4, column=2, sticky="e")
+
+        controls = ttk.Frame(main)
+        controls.grid(row=5, column=0, columnspan=3, sticky="ew", pady=(12, 8))
+        controls.columnconfigure(1, weight=1)
+
+        self.start_button = ttk.Button(controls, text="开始生成", command=self._start_generation)
+        self.start_button.grid(row=0, column=0, sticky="w")
+        ttk.Label(controls, textvariable=self.status).grid(row=0, column=1, sticky="w", padx=12)
+
+        self.progress = ttk.Progressbar(main, mode="determinate")
+        self.progress.grid(row=6, column=0, columnspan=3, sticky="ew", pady=(0, 10))
+
+        self.log = tk.Text(main, height=12, wrap="word", state="disabled")
+        self.log.grid(row=7, column=0, columnspan=3, sticky="nsew")
+
+    def _choose_spreadsheet(self) -> None:
+        path = filedialog.askopenfilename(
+            title="选择表格文件",
+            filetypes=[("表格文件", "*.xlsx *.csv"), ("Excel 文件", "*.xlsx"), ("CSV 文件", "*.csv")],
+        )
+        if path:
+            self.spreadsheet_path.set(path)
+
+    def _choose_output_dir(self) -> None:
+        path = filedialog.askdirectory(title="选择输出文件夹")
+        if path:
+            self.output_dir.set(path)
+
+    def _load_voices(self) -> None:
+        try:
+            self.voices = list_voices()
+        except Exception as exc:
+            self._append_log(f"无法读取系统语音：{exc}")
+            self.voice_combo["values"] = []
+            return
+
+        labels = [voice.label for voice in self.voices]
+        self.voice_combo["values"] = labels
+        if labels:
+            self.voice_label.set(labels[0])
+        else:
+            self._append_log("没有找到可用的 Windows SAPI 语音。")
+
+    def _start_generation(self) -> None:
+        if self.worker and self.worker.is_alive():
+            return
+
+        spreadsheet = Path(self.spreadsheet_path.get().strip())
+        output_dir = Path(self.output_dir.get().strip())
+        if not spreadsheet.exists():
+            messagebox.showerror("缺少表格文件", "请选择存在的 .xlsx 或 .csv 表格文件。")
+            return
+        if not output_dir.exists():
+            messagebox.showerror("缺少输出文件夹", "请选择存在的输出文件夹。")
+            return
+        if not self.voices:
+            messagebox.showerror("没有可用语音", "没有找到 Windows SAPI 语音，请先安装中文语音包。")
+            return
+
+        self.start_button.configure(state="disabled")
+        self.progress.configure(value=0, maximum=1)
+        self.status.set("正在生成")
+        self._append_log("开始读取表格...")
+
+        selected_voice = self._selected_voice()
+        self.worker = threading.Thread(
+            target=self._generate_worker,
+            args=(spreadsheet, output_dir, selected_voice.index, int(self.rate.get()), int(self.volume.get())),
+            daemon=True,
+        )
+        self.worker.start()
+
+    def _selected_voice(self) -> VoiceInfo:
+        label = self.voice_label.get()
+        for voice in self.voices:
+            if voice.label == label:
+                return voice
+        return self.voices[0]
+
+    def _generate_worker(self, spreadsheet: Path, output_dir: Path, voice_index: int, rate: int, volume: int) -> None:
+        try:
+            records = read_records(spreadsheet)
+            self.queue.put(("maximum", max(len(records.valid), 1)))
+
+            for invalid in records.invalid:
+                self.queue.put(("log", f"第 {invalid.row_number} 行跳过：{invalid.message}"))
+
+            used_names = {path.name.lower() for path in output_dir.glob("*.wav")}
+            generated = 0
+            for record in records.valid:
+                filename = make_unique_filename(record.filename, used_names)
+                output_path = output_dir / filename
+                speak_to_wav(record.text, output_path, voice_index=voice_index, rate=rate, volume=volume)
+                generated += 1
+                self.queue.put(("progress", generated))
+                self.queue.put(("log", f"已生成：{output_path.name}"))
+
+            self.queue.put(("done", f"完成：生成 {generated} 个 WAV，跳过 {len(records.invalid)} 行。"))
+        except Exception as exc:
+            self.queue.put(("error", str(exc)))
+
+    def _drain_queue(self) -> None:
+        try:
+            while True:
+                kind, payload = self.queue.get_nowait()
+                if kind == "maximum":
+                    self.progress.configure(maximum=payload, value=0)
+                elif kind == "progress":
+                    self.progress.configure(value=payload)
+                elif kind == "log":
+                    self._append_log(str(payload))
+                elif kind == "done":
+                    self._append_log(str(payload))
+                    self.status.set("完成")
+                    self.start_button.configure(state="normal")
+                    messagebox.showinfo("生成完成", str(payload))
+                elif kind == "error":
+                    self._append_log(f"生成失败：{payload}")
+                    self.status.set("失败")
+                    self.start_button.configure(state="normal")
+                    messagebox.showerror("生成失败", str(payload))
+        except Empty:
+            pass
+        finally:
+            self.after(100, self._drain_queue)
+
+    def _append_log(self, message: str) -> None:
+        self.log.configure(state="normal")
+        self.log.insert("end", f"{message}\n")
+        self.log.see("end")
+        self.log.configure(state="disabled")
+
+
+def main() -> None:
+    app = SoundCCApp()
+    app.mainloop()
+
