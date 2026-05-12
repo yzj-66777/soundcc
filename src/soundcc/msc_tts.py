@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from pathlib import Path
 import subprocess
 import sys
+import time
+import os
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -67,10 +69,23 @@ def speak_with_msc(
         "--text-encoding",
         "GB2312",
     ]
-    completed = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace")
-    if completed.returncode != 0:
-        details = completed.stderr.strip() or completed.stdout.strip()
-        raise RuntimeError(f"MSC 语音生成失败：{details}")
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+
+    last_details = ""
+    retry_delays = [1.0, 2.0, 4.0, 6.0]
+    for attempt in range(1, len(retry_delays) + 2):
+        completed = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
+        if completed.returncode == 0:
+            break
+
+        last_details = completed.stderr.strip() or completed.stdout.strip()
+        if attempt <= len(retry_delays) and _is_transient_msc_error(last_details):
+            time.sleep(retry_delays[attempt - 1])
+            continue
+        raise RuntimeError(f"MSC 语音生成失败：{last_details}")
+    else:
+        raise RuntimeError(f"MSC 语音生成失败：{last_details}")
 
     if not destination.exists() or destination.stat().st_size <= 44:
         raise RuntimeError("MSC 语音生成失败：未生成有效 WAV 文件。")
@@ -85,3 +100,7 @@ def msc_voice_label_to_id(label: str) -> str | None:
 
 def python_executable_hint() -> str:
     return sys.executable
+
+
+def _is_transient_msc_error(details: str) -> bool:
+    return "10140" in details or "QTTSTextPut" in details or "timeout" in details.lower()
