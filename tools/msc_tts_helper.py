@@ -29,6 +29,8 @@ def main() -> int:
     parser.add_argument("--output", required=True)
     parser.add_argument("--speed", type=int, default=50)
     parser.add_argument("--volume", type=int, default=50)
+    parser.add_argument("--pitch", type=int, default=50)
+    parser.add_argument("--tail-silence-ms", type=int, default=500)
     parser.add_argument("--text-encoding", default="GB2312", choices=["UTF8", "GB2312", "GBK"])
     parser.add_argument("--param-profile", default="classic", choices=["legacy", "classic"])
     args = parser.parse_args()
@@ -55,7 +57,7 @@ def synthesize(args: argparse.Namespace) -> None:
     msc = ctypes.WinDLL(str(msc_path))
     _configure_signatures(msc)
 
-    init_params = f"server_url=dev.voicecloud.cn:80/index.htm,appid={APP_ID},timeout=10000,max_text_size=2048,coding_libs=speex.dll"
+    init_params = _init_params()
     ret = msc.QTTSInit(_bytes(init_params))
     if ret != 0:
         raise MscError(f"QTTSInit 失败，错误码：{ret}")
@@ -90,7 +92,7 @@ def synthesize(args: argparse.Namespace) -> None:
         if not audio:
             raise MscError("MSC 没有返回音频数据。")
 
-        write_wav(output_path, bytes(audio))
+        write_wav(output_path, bytes(audio), tail_silence_ms=args.tail_silence_ms)
     finally:
         if session_id:
             msc.QTTSSessionEnd(session_id, b"normal")
@@ -112,18 +114,24 @@ def _configure_signatures(msc) -> None:
     msc.QTTSFini.restype = c_int
 
 
-def write_wav(path: Path, pcm: bytes) -> None:
+def _init_params() -> str:
+    return f"appid={APP_ID},work_dir=.,max_text_size=2048,coding_libs=speex.dll"
+
+
+def write_wav(path: Path, pcm: bytes, tail_silence_ms: int = 500) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     byte_rate = SAMPLE_RATE * CHANNELS * BITS_PER_SAMPLE // 8
     block_align = CHANNELS * BITS_PER_SAMPLE // 8
+    tail_silence = _silence_bytes(tail_silence_ms)
+    wav_pcm = pcm + tail_silence
     with path.open("wb") as handle:
         handle.write(b"RIFF")
-        handle.write(struct.pack("<I", 36 + len(pcm)))
+        handle.write(struct.pack("<I", 36 + len(wav_pcm)))
         handle.write(b"WAVEfmt ")
         handle.write(struct.pack("<IHHIIHH", 16, 1, CHANNELS, SAMPLE_RATE, byte_rate, block_align, BITS_PER_SAMPLE))
         handle.write(b"data")
-        handle.write(struct.pack("<I", len(pcm)))
-        handle.write(pcm)
+        handle.write(struct.pack("<I", len(wav_pcm)))
+        handle.write(wav_pcm)
 
 
 def _bytes(value: str) -> bytes:
@@ -132,6 +140,14 @@ def _bytes(value: str) -> bytes:
 
 def _clamp(value: int, minimum: int, maximum: int) -> int:
     return max(minimum, min(maximum, int(value)))
+
+
+def _silence_bytes(duration_ms: int) -> bytes:
+    bytes_per_second = SAMPLE_RATE * CHANNELS * BITS_PER_SAMPLE // 8
+    length = bytes_per_second * max(0, int(duration_ms)) // 1000
+    if length % 2:
+        length += 1
+    return b"\x00" * length
 
 
 def _python_encoding(msc_encoding: str) -> str:
@@ -160,6 +176,7 @@ def _session_params(args: argparse.Namespace) -> str:
         f"vcn={args.voice},"
         f"vol={_clamp(args.volume, 0, 100)},"
         f"spd={_clamp(args.speed, 0, 100)},"
+        f"pit={_clamp(args.pitch, 0, 100)},"
         "ttp=text,"
         f"tte={args.text_encoding}"
     )

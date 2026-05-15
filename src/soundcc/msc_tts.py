@@ -26,8 +26,15 @@ MSC_VOICES = [
 ]
 
 
+def helper_script_path() -> Path:
+    bundle_root = getattr(sys, "_MEIPASS", None)
+    if bundle_root:
+        return Path(bundle_root) / "tools" / "msc_tts_helper.py"
+    return HELPER_SCRIPT
+
+
 def msc_is_available(python32: Path = DEFAULT_PYTHON32, voice_dir: Path = DEFAULT_VOICE_DIR) -> bool:
-    return python32.exists() and (voice_dir / "msc.dll").exists() and HELPER_SCRIPT.exists()
+    return python32.exists() and (voice_dir / "msc.dll").exists() and helper_script_path().exists()
 
 
 def speak_with_msc(
@@ -36,6 +43,8 @@ def speak_with_msc(
     voice_id: str,
     speed: int = 50,
     volume: int = 50,
+    pitch: int = 50,
+    tail_silence_ms: int = 500,
     python32: Path = DEFAULT_PYTHON32,
     voice_dir: Path = DEFAULT_VOICE_DIR,
 ) -> None:
@@ -51,7 +60,7 @@ def speak_with_msc(
 
     command = [
         str(python32),
-        str(HELPER_SCRIPT),
+        str(helper_script_path()),
         "--voice-dir",
         str(voice_dir),
         "--voice",
@@ -64,6 +73,10 @@ def speak_with_msc(
         str(speed),
         "--volume",
         str(volume),
+        "--pitch",
+        str(pitch),
+        "--tail-silence-ms",
+        str(tail_silence_ms),
         "--param-profile",
         "classic",
         "--text-encoding",
@@ -74,8 +87,17 @@ def speak_with_msc(
 
     last_details = ""
     retry_delays = [1.0, 2.0, 4.0, 6.0]
+    subprocess_kwargs = _hidden_subprocess_kwargs()
     for attempt in range(1, len(retry_delays) + 2):
-        completed = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", env=env)
+        completed = subprocess.run(
+            command,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            env=env,
+            **subprocess_kwargs,
+        )
         if completed.returncode == 0:
             break
 
@@ -102,5 +124,25 @@ def python_executable_hint() -> str:
     return sys.executable
 
 
+def _hidden_subprocess_kwargs() -> dict[str, object]:
+    if os.name != "nt":
+        return {}
+
+    startupinfo = subprocess.STARTUPINFO()
+    startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    startupinfo.wShowWindow = subprocess.SW_HIDE
+    return {
+        "creationflags": subprocess.CREATE_NO_WINDOW,
+        "startupinfo": startupinfo,
+    }
+
+
 def _is_transient_msc_error(details: str) -> bool:
-    return "10140" in details or "QTTSTextPut" in details or "timeout" in details.lower()
+    return (
+        "10140" in details
+        or "10114" in details
+        or "10214" in details
+        or "QTTSTextPut" in details
+        or "QTTSSessionBegin" in details
+        or "timeout" in details.lower()
+    )

@@ -6,10 +6,11 @@ import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
-from soundcc.msc_tts import MSC_VOICES, msc_is_available, msc_voice_label_to_id, speak_with_msc
+from soundcc.batch import generate_batch
+from soundcc.msc_tts import MSC_VOICES, msc_is_available, msc_voice_label_to_id
 from soundcc.spreadsheet import read_records
-from soundcc.tts import VoiceInfo, list_voices, speak_to_wav
-from soundcc.validation import make_unique_filename
+from soundcc.tts import VoiceInfo, list_voices
+from soundcc.voice_presets import MSC_VOICE_PRESETS, msc_preset_label_to_settings
 
 
 class SoundCCApp(tk.Tk):
@@ -98,7 +99,7 @@ class SoundCCApp(tk.Tk):
 
         msc_labels = []
         if msc_is_available():
-            msc_labels = [voice.label for voice in MSC_VOICES]
+            msc_labels = [preset.label for preset in MSC_VOICE_PRESETS] + [voice.label for voice in MSC_VOICES]
         else:
             self._append_log("未检测到小妍/小宇所需组件：F:\\Apps\\Python313-32 或 G:\\语音软件\\msc.dll。")
 
@@ -131,24 +132,35 @@ class SoundCCApp(tk.Tk):
         self.status.set("正在生成")
         self._append_log("开始读取表格...")
 
-        engine, selected_voice = self._selected_voice_choice()
+        engine, selected_voice, rate, volume, pitch, tail_silence_ms = self._selected_voice_choice()
         self.worker = threading.Thread(
             target=self._generate_worker,
-            args=(spreadsheet, output_dir, engine, selected_voice, int(self.rate.get()), int(self.volume.get())),
+            args=(spreadsheet, output_dir, engine, selected_voice, rate, volume, pitch, tail_silence_ms),
             daemon=True,
         )
         self.worker.start()
 
-    def _selected_voice_choice(self) -> tuple[str, str | int]:
+    def _selected_voice_choice(self) -> tuple[str, str | int, int, int, int, int]:
         label = self.voice_label.get()
+        preset = msc_preset_label_to_settings(label)
+        if preset:
+            return (
+                "msc",
+                preset.voice_id,
+                max(-10, min(10, preset.rate + int(self.rate.get()))),
+                preset.volume,
+                preset.pitch,
+                preset.tail_silence_ms,
+            )
+
         msc_voice_id = msc_voice_label_to_id(label)
         if msc_voice_id:
-            return "msc", msc_voice_id
+            return "msc", msc_voice_id, int(self.rate.get()), int(self.volume.get()), 50, 500
 
         for voice in self.voices:
             if voice.label == label:
-                return "sapi", voice.index
-        return "sapi", self.voices[0].index
+                return "sapi", voice.index, int(self.rate.get()), int(self.volume.get()), 50, 500
+        return "sapi", self.voices[0].index, int(self.rate.get()), int(self.volume.get()), 50, 500
 
     def _generate_worker(
         self,
@@ -158,6 +170,8 @@ class SoundCCApp(tk.Tk):
         selected_voice: str | int,
         rate: int,
         volume: int,
+        pitch: int,
+        tail_silence_ms: int,
     ) -> None:
         try:
             records = read_records(spreadsheet)
@@ -166,26 +180,38 @@ class SoundCCApp(tk.Tk):
             for invalid in records.invalid:
                 self.queue.put(("log", f"第 {invalid.row_number} 行跳过：{invalid.message}"))
 
-            used_names = {path.name.lower() for path in output_dir.glob("*.wav")}
-            generated = 0
-            for record in records.valid:
-                filename = make_unique_filename(record.filename, used_names)
-                output_path = output_dir / filename
-                if engine == "msc":
-                    speak_with_msc(
-                        record.text,
-                        output_path,
-                        voice_id=str(selected_voice),
-                        speed=_sapi_rate_to_msc_speed(rate),
-                        volume=volume,
-                    )
-                else:
-                    speak_to_wav(record.text, output_path, voice_index=int(selected_voice), rate=rate, volume=volume)
-                generated += 1
-                self.queue.put(("progress", generated))
+            def on_generated(processed, _record, output_path):
+                self.queue.put(("progress", processed))
                 self.queue.put(("log", f"已生成：{output_path.name}"))
 
-            self.queue.put(("done", f"完成：生成 {generated} 个 WAV，跳过 {len(records.invalid)} 行。"))
+            def on_failed(processed, record, output_path, exc):
+                self.queue.put(("progress", processed))
+                self.queue.put(("log", f"第 {record.row_number} 行生成失败：{output_path.name}，{exc}"))
+
+            def on_skipped_existing(processed, _record, output_path):
+                self.queue.put(("progress", processed))
+                self.queue.put(("log", f"已存在，跳过：{output_path.name}"))
+
+            result = generate_batch(
+                records.valid,
+                output_dir,
+                engine,
+                selected_voice,
+                rate,
+                volume,
+                msc_pitch=pitch,
+                msc_tail_silence_ms=tail_silence_ms,
+                on_generated=on_generated,
+                on_failed=on_failed,
+                on_skipped_existing=on_skipped_existing,
+            )
+
+            self.queue.put(
+                (
+                    "done",
+                    f"完成：生成 {result.generated} 个 WAV，已存在跳过 {result.skipped_existing} 个，失败 {result.failed} 行，表格无效跳过 {len(records.invalid)} 行。",
+                )
+            )
         except Exception as exc:
             self.queue.put(("error", str(exc)))
 
@@ -224,7 +250,3 @@ class SoundCCApp(tk.Tk):
 def main() -> None:
     app = SoundCCApp()
     app.mainloop()
-
-
-def _sapi_rate_to_msc_speed(rate: int) -> int:
-    return max(0, min(100, 50 + int(rate) * 5))
